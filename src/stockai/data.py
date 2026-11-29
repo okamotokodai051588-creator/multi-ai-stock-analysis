@@ -143,3 +143,64 @@ def fetch_price(ticker: str) -> float:
     if not rows:
         raise ValueError(f"No price data from Stooq for {ticker}")
     return float(rows[-1]["Close"])
+
+
+_NASDAQ = "https://api.nasdaq.com/api/quote/{ticker}/{endpoint}?assetclass=stocks"
+_BROWSER_UA = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36"
+)
+
+
+def _nasdaq_json(ticker: str, endpoint: str, extra: str = "") -> dict:
+    url = _NASDAQ.format(ticker=ticker.upper(), endpoint=endpoint) + extra
+    req = urllib.request.Request(
+        url, headers={"User-Agent": _BROWSER_UA, "Accept": "application/json"}
+    )
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        return json.loads(resp.read())
+
+
+def _money(text: str) -> float:
+    return float(text.replace("$", "").replace(",", ""))
+
+
+def fetch_price_history(ticker: str, days: int = 500) -> list[dict]:
+    """Daily OHLCV bars, oldest to newest, from Nasdaq's free endpoint
+    (Stooq carries the same fields and stays the fallback in docs).
+    About 500 calendar days covers the 200-day SMA and the 52-week range."""
+    from datetime import date, timedelta
+
+    fromdate = (date.today() - timedelta(days=days)).isoformat()  # Nasdaq wants YYYY-MM-DD
+    data = _nasdaq_json(ticker, "historical", f"&fromdate={fromdate}&limit=9999")
+    rows = data["data"]["tradesTable"]["rows"]
+    bars = []
+    for row in reversed(rows):  # Nasdaq returns newest first
+        bars.append(
+            {
+                "date": row["date"],
+                "open": _money(row["open"]),
+                "high": _money(row["high"]),
+                "low": _money(row["low"]),
+                "close": _money(row["close"]),
+                "volume": float(row["volume"].replace(",", "")),
+            }
+        )
+    return bars
+
+
+def fetch_short_interest(ticker: str) -> list[dict]:
+    """Short interest settlements, newest first (Nasdaq, free endpoint)."""
+    data = _nasdaq_json(ticker, "short-interest")
+    rows = data["data"]["shortInterestTable"]["rows"]
+    out = []
+    for row in rows:
+        out.append(
+            {
+                "settlement_date": row["settlementDate"],
+                "shares_short": float(row["interest"].replace(",", "")),
+                "avg_daily_volume": float(row["avgDailyShareVolume"].replace(",", "")),
+                "days_to_cover": float(row["daysToCover"]),
+            }
+        )
+    return out

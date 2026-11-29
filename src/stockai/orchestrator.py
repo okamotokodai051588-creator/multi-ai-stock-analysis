@@ -10,14 +10,15 @@ from __future__ import annotations
 
 import json
 
-from . import quant
+from . import quant, supply, technicals
 from .roles import OUTPUT_INSTRUCTION, ROLES, Role, provider_for
 
 
-def build_data_pack(financials) -> dict:
+def build_data_pack(financials, bars: list[dict] | None = None,
+                    short_interest: list[dict] | None = None) -> dict:
     m = quant.metrics(financials)
     targets = quant.scenario_targets(financials, m)
-    return {
+    pack = {
         "ticker": financials.ticker,
         "metrics": m,
         "scenario_targets": targets,
@@ -27,6 +28,10 @@ def build_data_pack(financials) -> dict:
             "free_cash_flow": financials.free_cash_flow,
         },
     }
+    if bars:
+        pack["technicals"] = technicals.analyze(bars)
+        pack["supply_demand"] = supply.analyze(bars, short_interest)
+    return pack
 
 
 def _prompt(role: Role, data_pack: dict, rebuttal_context: str | None) -> str:
