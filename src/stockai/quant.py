@@ -59,8 +59,10 @@ def metrics(f: Financials) -> dict:
         out["ev_ebitda"] = None
     out["fcf_margin"] = (fcf / revenue) if fcf is not None and revenue else None
     out["net_debt_to_ebitda"] = (net_debt / f.ebitda) if f.ebitda else None
-    out["revenue_cagr"] = cagr(f.revenue)
-    out["eps_cagr"] = cagr([v for v in f.eps if v > 0]) if all(v > 0 for v in f.eps) else None
+    # Growth is judged on the most recent five fiscal years, not on the
+    # full EDGAR history (which can span decades and mixes business eras).
+    out["revenue_cagr"] = cagr(f.revenue[-5:])
+    out["eps_cagr"] = cagr([v for v in f.eps[-5:] if v > 0]) if all(v > 0 for v in f.eps[-5:]) else None
     return out
 
 

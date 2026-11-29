@@ -32,18 +32,21 @@ class Role:
 
 
 ROLES: list[Role] = [
+    # OpenRouter's free catalog rotates; these model IDs were live on
+    # 2026-11-29. If a role starts failing, pick a current ":free" model
+    # from https://openrouter.ai/models and update the ID here.
     Role("chatgpt", "ChatGPT role (comprehensive)",
          "Assess the business as a whole and judge whether the valuation is fair.",
-         "openrouter", "openai/gpt-oss-120b:free"),
+         "openrouter", "nvidia/nemotron-3-ultra-550b-a55b:free"),
     Role("claude", "Claude role (risk)",
          "Attack the bull case. Focus on debt, cash flow quality and downside scenarios.",
-         "openrouter", "anthropic/claude-sonnet-4.5:free"),
+         "openrouter", "google/gemma-4-31b-it:free"),
     Role("gemini", "Gemini role (industry and growth)",
          "Judge industry trends, competitive position and 3 to 5 year growth durability.",
-         "gemini", "gemini-flash-latest"),
+         "gemini", "gemini-3.5-flash-lite"),
     Role("deepseek", "DeepSeek role (quantitative)",
          "Ignore the story. Recompute the multiples and scenario targets and flag any number that does not add up.",
-         "openrouter", "deepseek/deepseek-chat-v3.1:free"),
+         "openrouter", "baidu/ernie-5.5-flash-preview:free"),
 ]
 
 OUTPUT_INSTRUCTION = (
@@ -55,13 +58,24 @@ OUTPUT_INSTRUCTION = (
 
 
 def _post_json(url: str, payload: dict, headers: dict) -> dict:
+    """POST JSON. Prefer requests when available: some providers answer
+    with chunked streaming responses that urllib cuts off mid-body
+    (IncompleteRead) in restricted networks."""
+    try:
+        import requests
+
+        resp = requests.post(url, json=payload, headers=headers, timeout=120)
+        resp.raise_for_status()
+        return resp.json()
+    except ImportError:
+        pass
     req = urllib.request.Request(
         url,
         data=json.dumps(payload).encode(),
         headers={"Content-Type": "application/json", **headers},
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=90) as resp:
+    with urllib.request.urlopen(req, timeout=120) as resp:
         return json.loads(resp.read())
 
 
@@ -119,7 +133,9 @@ class OpenRouterProvider:
     def analyze(self, role: Role, prompt: str, data_pack: dict) -> dict:
         out = _post_json(
             "https://openrouter.ai/api/v1/chat/completions",
-            {"model": role.model, "messages": [{"role": "user", "content": prompt}]},
+            # Reasoning-style free models spend tokens thinking before the
+            # JSON answer; 4000 keeps them from being cut off mid-thought.
+            {"model": role.model, "messages": [{"role": "user", "content": prompt}], "max_tokens": 4000},
             {"Authorization": f"Bearer {self.key}"},
         )
         return parse_analysis(out["choices"][0]["message"]["content"])
@@ -129,11 +145,39 @@ def parse_analysis(text: str) -> dict:
     start, end = text.find("{"), text.rfind("}")
     if start < 0 or end < 0:
         raise ValueError("Model did not return a JSON object")
-    obj = json.loads(text[start : end + 1])
-    for field_name in ("rating", "targets", "thesis"):
-        if field_name not in obj:
-            raise ValueError(f"Model JSON is missing {field_name}")
+    try:
+        obj = json.loads(text[start : end + 1])
+    except json.JSONDecodeError:
+        obj = _regex_extract(text)
+    if "targets" not in obj:
+        raise ValueError("Model JSON is missing targets")
+    # Free models sometimes omit fields; default them rather than
+    # discarding an otherwise usable analysis.
+    obj.setdefault("rating", "neutral")
+    obj.setdefault("thesis", "")
+    obj.setdefault("risks", [])
+    obj.setdefault("confidence", 0.5)
     return obj
+
+
+def _regex_extract(text: str) -> dict:
+    """Salvage an analysis when the model returns almost-JSON, for example
+    with unescaped quotes inside the thesis string."""
+    import re
+
+    def num(key: str):
+        m = re.search(rf'"{key}"\s*:\s*([0-9]+(?:\.[0-9]+)?)', text)
+        return float(m.group(1)) if m else None
+
+    rating = re.search(r'"rating"\s*:\s*"(bullish|neutral|bearish)"', text)
+    thesis = re.search(r'"thesis"\s*:\s*"(.*?)",\s*"risks"', text, re.DOTALL)
+    return {
+        "rating": rating.group(1) if rating else "neutral",
+        "targets": {"bull": num("bull"), "base": num("base"), "bear": num("bear")},
+        "thesis": (thesis.group(1).replace('\\"', '"') if thesis else ""),
+        "risks": [],
+        "confidence": 0.5,
+    }
 
 
 def provider_for(role: Role):

@@ -70,6 +70,21 @@ def _annual_series(facts: dict, tags: list[str], unit: str = "USD") -> list[floa
     return [by_end[k] for k in sorted(by_end)]
 
 
+def _instant_latest(facts: dict, tags: list[str], unit: str = "USD") -> float | None:
+    """Latest balance-sheet (point-in-time) value across the given tags.
+    Instant facts carry no start date, so the duration filter used for
+    income-statement series would drop them all."""
+    us_gaap = facts.get("facts", {}).get("us-gaap", {})
+    best_end, best_val = "", None
+    for tag in tags:
+        for item in us_gaap.get(tag, {}).get("units", {}).get(unit, []):
+            if item.get("form") != "10-K" or item.get("start"):
+                continue
+            if item["end"] > best_end:
+                best_end, best_val = item["end"], float(item["val"])
+    return best_val
+
+
 def fetch_financials(ticker: str) -> Financials:
     global _last_edgar_call
     ua = edgar_user_agent()
@@ -90,10 +105,11 @@ def fetch_financials(ticker: str) -> Financials:
         facts, ["PaymentsToAcquirePropertyPlantAndEquipment", "PaymentsToAcquireProductiveAssets"]
     )
     fcf = [o - c for o, c in zip(op_cf, capex)] if op_cf and capex else []
-    debt = _annual_series(facts, ["LongTermDebtNoncurrent", "LongTermDebt"])
-    cash = _annual_series(
+    debt_noncurrent = _instant_latest(facts, ["LongTermDebtNoncurrent", "LongTermDebt"]) or 0.0
+    debt_current = _instant_latest(facts, ["LongTermDebtCurrent", "DebtCurrent"]) or 0.0
+    cash_val = _instant_latest(
         facts, ["CashAndCashEquivalentsAtCarryingValue", "CashCashEquivalentsAndShortTermInvestments"]
-    )
+    ) or 0.0
     shares = _annual_series(
         facts, ["WeightedAverageNumberOfDilutedSharesOutstanding"], unit="shares"
     )
@@ -112,8 +128,8 @@ def fetch_financials(ticker: str) -> Financials:
         eps=eps,
         free_cash_flow=fcf,
         ebitda=ebitda,
-        total_debt=debt[-1] if debt else 0.0,
-        cash=cash[-1] if cash else 0.0,
+        total_debt=debt_noncurrent + debt_current,
+        cash=cash_val,
     )
 
 
